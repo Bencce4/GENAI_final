@@ -1,0 +1,34 @@
+{
+  "LoFi Chill": {
+    "energy": 45,
+    "tension": 30,
+    "brightness": 55,
+    "bpm": 85,
+    "bars": 4,
+    "style_tags": ["lofi", "chill", "vinyl"]
+  },
+  "Tense Cinematic": {
+    "energy": 60,
+    "tension": 80,
+    "brightness": 35,
+    "bpm": 100,
+    "bars": 4,
+    "style_tags": ["cinematic", "dramatic", "strings"]
+  },
+  "Jazz Swing": {
+    "energy": 55,
+    "tension": 40,
+    "brightness": 60,
+    "bpm": 120,
+    "bars": 4,
+    "style_tags": ["jazz", "swing", "upright bass"]
+  },
+  "Indie Acoustic": {
+    "energy": 50,
+    "tension": 30,
+    "brightness": 65,
+    "bpm": 95,
+    "bars": 4,
+    "style_tags": ["acoustic", "folk", "guitar"]
+  }
+}

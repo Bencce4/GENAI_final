@@ -1,0 +1,9 @@
+.venv/
+env/
+__pycache__/
+*.pyc
+outputs/
+local/
+make/
+arachno-soundfont-10-sf2/
+assets/soundfont.sf2
