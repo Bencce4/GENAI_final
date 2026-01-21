@@ -6,12 +6,12 @@ DEFAULT_KEYS = ["C", "D", "E", "F", "G", "A", "B"]
 MODES = ["major", "minor", "dorian", "mixolydian", "lydian"]
 
 STYLE_ALIASES = {
-    "house": ["house", "deep house", "dance", "edm"],
+    "house": ["house", "deep house", "dance", "edm", "tech house", "progressive"],
     "lofi": ["lofi", "lo-fi", "chill", "study", "boom bap"],
-    "cinematic": ["cinematic", "film", "score", "orchestral"],
-    "trap": ["trap", "hiphop", "hip-hop", "drill"],
-    "acoustic": ["acoustic", "folk", "singer-songwriter", "unplugged", "indie"],
-    "jazz": ["jazz", "swing", "bebop", "bossa", "latin jazz"],
+    "cinematic": ["cinematic", "film", "score", "orchestral", "soundtrack", "epic"],
+    "trap": ["trap", "hiphop", "hip-hop", "drill", "808", "triphop"],
+    "acoustic": ["acoustic", "folk", "singer-songwriter", "unplugged", "indie", "americana"],
+    "jazz": ["jazz", "swing", "bebop", "bossa", "latin jazz", "cool jazz", "fusion"],
 }
 
 STYLE_PROFILES = {
@@ -180,6 +180,17 @@ def detect_style(style_tags: List[str]) -> str:
     return "generic"
 
 
+def filter_known_style_tags(style_tags: List[str]) -> List[str]:
+    """Keep only tags that map to a known style alias."""
+    aliases_flat = {alias for aliases in STYLE_ALIASES.values() for alias in aliases}
+    cleaned = []
+    for tag in style_tags:
+        low = tag.lower()
+        if any(alias in low for alias in aliases_flat):
+            cleaned.append(tag)
+    return cleaned
+
+
 def style_profile(style: str) -> Dict:
     return STYLE_PROFILES.get(style, STYLE_PROFILES["generic"])
 
@@ -289,6 +300,7 @@ def build_spec(
     bars: int,
     style_tags: List[str],
 ) -> MusicSpec:
+    style_tags = filter_known_style_tags(style_tags)
     style = detect_style(style_tags)
     profile = style_profile(style)
     key = choose_key(brightness)
