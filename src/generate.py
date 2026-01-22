@@ -317,27 +317,37 @@ def _bass_pattern(
     return bass
 
 
-def _melody_pattern(spec: MusicSpec, scale: List[int], bar_length: float, rng: np.random.Generator) -> pretty_midi.Instrument:
+def _melody_pattern(
+    spec: MusicSpec,
+    scale: List[int],
+    progression: Sequence[int],
+    bar_length: float,
+    rng: np.random.Generator,
+) -> pretty_midi.Instrument:
     melody = pretty_midi.Instrument(program=_program(spec.lead_voice), name="Lead")
     density_per_bar = max(1, int(round(spec.density * (3 if spec.style in {"techno", "house", "trap"} else 2))))
     register_shift = _melody_register_offset(spec.register)
-    if spec.style == "lofi":
-        scale = _pentatonic(scale)
-    for bar in range(spec.bars):
+    use_scale = _pentatonic(scale) if spec.style == "lofi" else scale
+    grid = bar_length / 8  # anchor to 8th grid to stay tight with bass/chords
+    for bar, degree in enumerate(progression[: spec.bars]):
         start = bar * bar_length
-        for _ in range(density_per_bar):
-            beat_pos = rng.random() * bar_length
-            if spec.style in {"techno", "trap"}:
-                duration = bar_length / (6 if spec.pattern_variant % 2 == 0 else 8)
-            elif spec.style == "lofi":
-                duration = bar_length / (3 if spec.pattern_variant % 2 == 0 else 2.5)
-            else:
-                duration = bar_length / (3.5 if spec.pattern_variant % 2 == 0 else 4.5)
-            pitch = rng.choice(scale) + register_shift
-            if spec.brightness > 70 and rng.random() < 0.35:
+        chord_tones = [
+            use_scale[degree % len(use_scale)],
+            use_scale[(degree + 2) % len(use_scale)],
+            use_scale[(degree + 4) % len(use_scale)],
+        ]
+        for idx in range(density_per_bar):
+            slot = rng.integers(0, 8)
+            beat_pos = slot * grid
+            strong_beat = slot in {0, 4}
+            base_pitch = rng.choice(chord_tones if strong_beat or idx == 0 else use_scale)
+            pitch = base_pitch + register_shift
+            if spec.brightness > 70 and rng.random() < 0.25:
                 pitch += 7
-            if spec.style == "cinematic" and rng.random() < 0.4:
+            if spec.style == "cinematic" and rng.random() < 0.3:
                 pitch += 12
+            dur_steps = rng.choice([1, 2])
+            duration = max(0.08, grid * dur_steps)
             vel = int(55 + spec.energy * 0.4)
             melody.notes.append(
                 pretty_midi.Note(
@@ -350,18 +360,30 @@ def _melody_pattern(spec: MusicSpec, scale: List[int], bar_length: float, rng: n
     return melody
 
 
-def _melody_pattern_layer(spec: MusicSpec, scale: List[int], bar_length: float, rng: np.random.Generator, program_name: str, name: str) -> pretty_midi.Instrument:
+def _melody_pattern_layer(
+    spec: MusicSpec,
+    scale: List[int],
+    progression: Sequence[int],
+    bar_length: float,
+    rng: np.random.Generator,
+    program_name: str,
+    name: str,
+) -> pretty_midi.Instrument:
     layer = pretty_midi.Instrument(program=_program(program_name), name=name)
     density_per_bar = max(1, int(round(spec.density * 1.5)))
     register_shift = 12 if spec.register != "low" else 0
-    for bar in range(spec.bars):
+    grid = bar_length / 8
+    for bar, degree in enumerate(progression[: spec.bars]):
         start = bar * bar_length
+        chord_tones = [scale[degree % len(scale)], scale[(degree + 2) % len(scale)], scale[(degree + 4) % len(scale)]]
         for _ in range(density_per_bar):
-            beat_pos = rng.random() * bar_length
-            duration = bar_length / rng.choice([6, 8])
-            pitch = rng.choice(scale) + register_shift
-            if rng.random() < 0.3:
+            slot = rng.integers(0, 8)
+            beat_pos = slot * grid
+            pitch = rng.choice(chord_tones) if rng.random() < 0.6 else rng.choice(scale)
+            pitch += register_shift
+            if rng.random() < 0.25:
                 pitch += rng.choice([5, 7])
+            duration = max(0.08, grid * rng.choice([1, 2]))
             layer.notes.append(
                 pretty_midi.Note(
                     velocity=int(45 + spec.energy * 0.3),
@@ -529,9 +551,9 @@ def generate_base_midi(spec: MusicSpec, output_dir: str = "outputs", seed: Optio
 
     # Melody
     if "melody" in spec.instrumentation:
-        pm.instruments.append(_melody_pattern(spec, scale, bar_length, rng))
+        pm.instruments.append(_melody_pattern(spec, scale, progression, bar_length, rng))
         if spec.lead_voice_2:
-            pm.instruments.append(_melody_pattern_layer(spec, scale, bar_length, rng, spec.lead_voice_2, name="Lead2"))
+            pm.instruments.append(_melody_pattern_layer(spec, scale, progression, bar_length, rng, spec.lead_voice_2, name="Lead2"))
 
     # Chords / pads
     if "chords" in spec.instrumentation or spec.chord_complexity != "simple":

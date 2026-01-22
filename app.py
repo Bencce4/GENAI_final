@@ -2,10 +2,16 @@ import base64
 import json
 import sys
 import uuid
+import os
 from pathlib import Path
 from typing import Dict, List, Optional
 
 import streamlit as st
+import google.generativeai as genai
+from dotenv import load_dotenv
+
+load_dotenv()
+
 
 BASE_DIR = Path(__file__).parent
 sys.path.append(str(BASE_DIR))
@@ -36,6 +42,7 @@ def ensure_session_state() -> None:
         "node_counter": 0,
         "current_node_id": None,
         "play_token": None,
+        "creative_names": None,
     }
     for key, value in defaults.items():
         if key not in st.session_state:
@@ -143,6 +150,41 @@ def add_history_node(parent_id, spec, midi_path, metrics):
     st.session_state.current_node_id = node_id
 
 
+def generate_creative_names(preset: str, energy: int, tension: int, brightness: int, tags: str):
+    api_key = os.getenv("GEMINI_API_KEY")
+    if not api_key:
+        return "Error: GEMINI_API_KEY not found in .env file."
+
+    genai.configure(api_key=api_key)
+    # Use gemini-2.0-flash
+    model = genai.GenerativeModel("gemini-2.0-flash")
+
+    prompt = (
+        f"Based on a musical mood with the following parameters:\n"
+        f"- Preset: {preset}\n"
+        f"- Energy: {energy}/100\n"
+        f"- Tension: {tension}/100\n"
+        f"- Brightness: {brightness}/100\n"
+        f"- Style Tags: {tags}\n\n"
+        "Generate 3 creative options for an imaginary release. "
+        "For each option, provide an Artist Name, an Album Name, and a formatted list of 8 Song Names. "
+        "Return ONLY valid JSON with this structure: "
+        "[{'artist': '...', 'album': '...', 'tracks': ['song1', 'song2', ..., 'song8']}, ...]"
+    )
+
+    try:
+        response = model.generate_content(prompt)
+        # cleanup response.text to ensure it is json
+        txt = response.text
+        if txt.startswith("```json"):
+            txt = txt[7:]
+        if txt.endswith("```"):
+            txt = txt[:-3]
+        return json.loads(txt)
+    except Exception as e:
+        return [{"artist": "Error", "album": "Generation Failed", "tracks": [str(e)]}]
+
+
 def main():
     st.set_page_config(page_title="Mood-to-Music Sketcher", layout="wide")
     ensure_session_state()
@@ -193,7 +235,7 @@ def main():
             background: rgba(255,255,255,0.04);
             border: 1px solid rgba(255,255,255,0.08);
             border-radius: 12px;
-            color: #e5e7eb;
+            color: #333333;
         }
         /* Slider styling — tactile / premium */
         [data-testid="stSlider"] > div > div > div > div {
@@ -258,14 +300,20 @@ def main():
     with st.expander("1) Mood & Style", expanded=True):
         col_preset, _ = st.columns([1.4, 1])
         with col_preset:
+            p_keys = list(presets.keys())
+            try:
+                def_ix = p_keys.index("Cinematic")
+            except ValueError:
+                def_ix = 0
             preset_choice = st.selectbox(
                 "Preset",
-                ["Custom"] + list(presets.keys()),
+                p_keys,
+                index=def_ix,
                 key="preset_select",
                 help="Quick-start moods",
             )
-            st.caption("Pick a preset to auto-fill the mood sliders, or stay on Custom to set your own.")
-        preset_spec = presets.get(preset_choice) if preset_choice != "Custom" else None
+            st.caption("Pick a preset to auto-fill the mood sliders.")
+        preset_spec = presets.get(preset_choice)
 
         c1, c2 = st.columns(2)
         with c1:
@@ -312,12 +360,85 @@ def main():
         )
         # end mood
 
+    with st.expander("Create Artist, Album, and Song Title"):
+        st.write("Get inspired by creative artist/track names based on your mood settings.")
+        if st.button("Generate Ideas"):
+            with st.spinner("Asking Gemini..."):
+                result = generate_creative_names(preset_choice, energy, tension, brightness, style_input)
+                st.session_state["creative_names"] = result
+        
+        if st.session_state["creative_names"] and isinstance(st.session_state["creative_names"], list):
+            cols = st.columns(3)
+            for idx, item in enumerate(st.session_state["creative_names"]):
+                if idx < 3:
+                    with cols[idx]:
+                        artist = item.get('artist', 'Artist')
+                        album = item.get('album', 'Album')
+                        st.markdown(f"### Artist: {artist}")
+                        st.caption(f"Album: {album}")
+                        
+                        track_strs = []
+                        for t_idx, track in enumerate(item.get("tracks", [])):
+                            track_strs.append(f"**Track {t_idx+1}:** {track}")
+                        
+                        st.markdown("\n".join(track_strs))
+                        
+                        if st.button(f"Generate '{album}'", key=f"gen_{idx}"):
+                            st.session_state["inspiration_track"] = f"{album} by {artist}"
+                            st.session_state["expand_step_2"] = True
+                            st.rerun()
+
     # Build spec from inputs
     style_tags = [tag.strip() for tag in style_input.split(",") if tag.strip()]
     spec = preset_spec or build_spec(energy, tension, brightness, bpm, bars, style_tags)
 
-    # --- Step 2: Generate ---
-    with st.expander("2) Generate audio & MIDI", expanded=False):
+    # --- Step 2: Generate base loop ---
+    # Check if we should expand
+    is_expanded = st.session_state.get("expand_step_2", False)
+    # Reset flag so it doesn't stay stuck open if user closes it manually (though streamlit manages state awkwardly here)
+    # keeping it simple: use the flag once then maybe don't force it?
+    # Actually, let's keep it expanded if the flag is true.
+    
+    with st.expander("2) Generate base loop", expanded=is_expanded):
+        if st.session_state.get("inspiration_track"):
+            parts = st.session_state.inspiration_track.split(" by ")
+            if len(parts) == 2:
+                st.info(f"Now you can create the lead single for **{parts[0]}** by **{parts[1]}**")
+            else:
+                st.info(f"Now you can create the lead single for **{st.session_state.inspiration_track}**")
+            
+        generate_base = st.button("Generate base loop", use_container_width=True)
+        st.caption("Creates a fresh MIDI + audio render from the current mood/spec.")
+
+        # PROMPT FIX: If generation happened on this run, we need to handle it 
+        # BEFORE displaying the content in this Expander.
+        # But 'generate_base' logic is below. Solution: Check session state
+        # in a way that respects the rerun.
+        # However, logic below updates session_state.
+        # For immediate feedback in the same run, we can force rerun or move logic up.
+        # Given Streamlit's flow, moving logic up is cleaner.
+
+        if generate_base:
+            st.session_state.base = generate_base_loop(
+                spec,
+                soundfont=sf_path,
+                model_path=None,  # procedural only
+            )
+            st.session_state.variations = []
+            add_history_node(None, st.session_state.base.get("spec"), st.session_state.base["midi"], st.session_state.base["metrics"])
+
+        if st.session_state.base:
+            st.markdown("**Latest base loop**")
+            html = build_audio_player_html(st.session_state.base["audio"], autoplay=False)
+            if html:
+                st.markdown(html, unsafe_allow_html=True)
+            else:
+                st.audio(str(st.session_state.base["audio"]))
+            st.markdown("**Prompt details**")
+            st.code(st.session_state.base.get("prompt", ""))
+
+    # --- Step 3: Make variations ---
+    with st.expander("3) Make variations", expanded=False):
         g1, g2 = st.columns(2)
         with g1:
             variation_count = st.slider("How many variations?", 4, 12, 8)
@@ -333,66 +454,30 @@ def main():
         with lc3:
             lock_melody = st.checkbox("Lock melody", value=False, help="Keep melody unchanged", key="lock_melody_big")
 
-        btn_base, btn_vars = st.columns(2)
-        generate_base = btn_base.button("Generate base loop", use_container_width=True)
-        generate_vars = btn_vars.button("Make variations", use_container_width=True)
-        # end generate
+        generate_vars = st.button(
+            "Make variations",
+            use_container_width=True,
+            disabled=st.session_state.base is None,
+            help="Generate a base loop first" if st.session_state.base is None else None,
+        )
 
-    locks = {"drums": lock_drums if "lock_drums" in locals() else False,
+        locks = {"drums": lock_drums if "lock_drums" in locals() else False,
              "bass": lock_bass if "lock_bass" in locals() else False,
              "melody": lock_melody if "lock_melody" in locals() else False}
 
-    # Handle generation actions
-    if generate_base:
-        st.session_state.base = generate_base_loop(
-            spec,
-            soundfont=sf_path,
-            model_path=None,  # procedural only
-        )
-        st.session_state.variations = []
-        add_history_node(None, st.session_state.base.get("spec"), st.session_state.base["midi"], st.session_state.base["metrics"])
-        st.success("Base loop generated.")
-
-    if generate_vars:
-        if not st.session_state.base:
-            st.warning("Generate a base loop first.")
-        else:
-            base_midi = st.session_state.base["midi"]
-            st.session_state.variations = generate_variations_bundle(
-                spec,
-                base_midi=base_midi,
-                num_variations=variation_count,
-                locks=locks,
-                soundfont=sf_path,
-                drift=drift,
-            )
-            st.success(f"{len(st.session_state.variations)} variations ready.")
-
-    # --- Step 3: Explore ---
-    with st.expander("3) Explore & compare", expanded=bool(st.session_state.base or st.session_state.variations)):
-        col_base, col_metrics = st.columns([1, 1])
-        with col_base:
-            if st.session_state.base:
-                base = st.session_state.base
-                st.markdown("**Base loop**")
-                html = build_audio_player_html(base["audio"], autoplay=False)
-                if html:
-                    st.markdown(html, unsafe_allow_html=True)
-                else:
-                    st.audio(str(base["audio"]))
-            else:
-                st.info("Generate a base loop to start.")
-
-        with col_metrics:
-            st.markdown("**Base metrics**")
-            if st.session_state.base:
-                render_metrics(st.session_state.base["metrics"])
-            else:
-                st.info("Metrics will show after you generate.")
-
-        if st.session_state.base:
-            st.markdown("**Prompt details**")
-            st.code(st.session_state.base["prompt"])
+        if generate_vars:
+             if not st.session_state.base:
+                 st.warning("Generate a base loop first.")
+             else:
+                 base_midi = st.session_state.base["midi"]
+                 st.session_state.variations = generate_variations_bundle(
+                     spec,
+                     base_midi=base_midi,
+                     num_variations=variation_count,
+                     locks=locks,
+                     soundfont=sf_path,
+                     drift=drift,
+                 )
 
         if st.session_state.variations:
             st.markdown("---")

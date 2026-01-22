@@ -16,3 +16,5 @@ julius==0.2.7
 num2words>=0.5.14
 sentencepiece>=0.2.1
 einops>=0.8.0
+google-generativeai
+python-dotenv

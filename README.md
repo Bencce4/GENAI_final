@@ -2,15 +2,50 @@
 
 Streamlit app for turning mood sliders into short MIDI loops, exploring variations, and exporting playable audio previews. Built around a controllable `MusicSpec` layer, a procedural text→MIDI generator, and a rule-based variation engine.
 
-## Quickstart
-1) Install deps (Python 3.10+ recommended):
+## Quickstart (proven macOS flow)
+1) System deps (Homebrew):
 ```bash
-pip install -r requirements.txt
+brew install pkg-config fluid-synth portaudio libsndfile cmake ffmpeg@5
 ```
-2) Models (optional, better quality):
-   - Download MusicGen small checkpoint to `assets/models/musicgen-small.pt` (e.g., from Meta’s release). The app will use it automatically if present.
-   - Better soundfont: place a `.sf2` at `assets/soundfont.sf2` (e.g., Arachno/SGM/FluidR3).
-3) Run the app:
+2) Python env (3.10):
+```bash
+python3.10 -m venv .venv
+source .venv/bin/activate
+python -m pip install --upgrade pip setuptools wheel
+```
+3) Install the torch stack first (CPU wheels):
+```bash
+pip install --extra-index-url https://download.pytorch.org/whl/cpu torch==2.1.0 torchaudio==2.1.0 torchvision==0.16.0
+```
+4) Install xformers without build isolation so it can see torch:
+```bash
+pip install --no-build-isolation --extra-index-url https://download.pytorch.org/whl/cpu xformers==0.0.22.post7
+```
+5) Pin NumPy/Scipy to torch-friendly versions:
+```bash
+pip install numpy==1.26.4 scipy==1.11.4
+```
+6) Pin the transformers stack to avoid pytree errors (works with audiocraft 1.3.0):
+```bash
+pip install transformers==4.36.2 tokenizers==0.15.2 huggingface_hub==0.19.4
+```
+7) Build PyAV against ffmpeg@5 headers (avoids symbol mismatch with ffmpeg 8):
+```bash
+PKG_CONFIG_PATH=/opt/homebrew/opt/ffmpeg@5/lib/pkgconfig \
+CPPFLAGS='-I/opt/homebrew/opt/ffmpeg@5/include' \
+LDFLAGS='-L/opt/homebrew/opt/ffmpeg@5/lib' \
+pip install --no-build-isolation av==11.0.0
+```
+8) Install the rest of the requirements with build isolation disabled (so torch/xformers are visible):
+```bash
+PKG_CONFIG_PATH=/opt/homebrew/opt/ffmpeg@5/lib/pkgconfig \
+CPPFLAGS='-I/opt/homebrew/opt/ffmpeg@5/include' \
+LDFLAGS='-L/opt/homebrew/opt/ffmpeg@5/lib' \
+pip install --no-build-isolation --extra-index-url https://download.pytorch.org/whl/cpu -r requirements.txt
+```
+9) (Optional) Faster dev reloads: `pip install watchdog`
+
+10) Run the app:
 ```bash
 streamlit run app.py
 ```
@@ -34,6 +69,9 @@ streamlit run app.py
 Artifacts land in `outputs/` (MIDIs, WAVs, `log.jsonl`). This log supports controllability checks (e.g., energy → BPM/density; tension → syncopation/mode) and diversity analysis between variations.
 
 ## Notes
+- If you hit NumPy-related import errors with torch/torchaudio, ensure NumPy 1.26.x and SciPy 1.11.x are installed.
+- If PyAV fails to build on newer ffmpeg, install Homebrew `ffmpeg@5` and use the PKG_CONFIG_PATH/CPPFLAGS/LDFLAGS shown above.
+- xformers must be installed with `--no-build-isolation` after torch so its setup can import torch.
 - Soundfont is optional but recommended (tested with FluidR3/TimGM). Place the `.sf2` at `assets/soundfont.sf2`.
 - The procedural generator is deterministic per seed (set `PYTHONHASHSEED`/NumPy seed if you need repeatability).
 - Outputs are short (2–8 bars) and lightweight by design to keep <20s latency.

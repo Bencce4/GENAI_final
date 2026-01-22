@@ -5,7 +5,28 @@ from typing import Dict, List, Optional
 import numpy as np
 import pretty_midi
 
+from src.generate import KEY_TO_MIDI, SCALE_INTERVALS
 from src.spec import MusicSpec
+
+
+def _spec_scale(spec: MusicSpec) -> List[int]:
+    """Derive pitch-class scale from spec key/mode; fallback to major C."""
+    root = KEY_TO_MIDI.get(spec.key, 60) % 12
+    intervals = SCALE_INTERVALS.get(spec.scale_mode, SCALE_INTERVALS["major"])
+    return [(root + iv) % 12 for iv in intervals]
+
+
+def _role(instr: pretty_midi.Instrument) -> str:
+    name = (instr.name or "").lower()
+    if instr.is_drum:
+        return "drum"
+    if "bass" in name:
+        return "bass"
+    if "lead" in name or "melody" in name:
+        return "lead"
+    if "pad" in name or "chord" in name:
+        return "chord"
+    return "other"
 
 
 def _shift_rhythm(notes: List[pretty_midi.Note], swing: float, jitter_step: float, rng: np.random.Generator) -> None:
@@ -17,19 +38,26 @@ def _shift_rhythm(notes: List[pretty_midi.Note], swing: float, jitter_step: floa
         note.end = max(new_start + 0.02, new_start + duration)
 
 
-def _mutate_pitch(notes: List[pretty_midi.Note], scale: List[int], amount: int, rng: np.random.Generator) -> None:
+def _mutate_pitch(
+    notes: List[pretty_midi.Note],
+    scale: List[int],
+    amount: int,
+    rng: np.random.Generator,
+    allow_octave: bool = False,
+) -> None:
     if amount <= 0:
         return
     scale_mod = [p % 12 for p in scale]
+    max_step = 1 if amount == 1 else 2 if amount == 2 else 3
+    step_choices = [s for s in (-3, -2, -1, 1, 2, 3) if abs(s) <= max_step]
     for note in notes:
-        if rng.random() < 0.75:
-            step = rng.choice([-3, -2, -1, 1, 2, 3])
+        if rng.random() < 0.7:
+            step = rng.choice(step_choices)
             candidate = note.pitch + step
-            # Snap to nearest scale tone
             closest = min(scale_mod, key=lambda s: abs((candidate % 12) - s))
             octave = candidate // 12 * 12
             note.pitch = octave + closest
-        if rng.random() < 0.25:
+        if allow_octave and rng.random() < 0.18:
             note.pitch += rng.choice([-12, 12])
 
 
@@ -72,6 +100,14 @@ def _octave_shift(notes: List[pretty_midi.Note], rng: np.random.Generator, prob:
     for note in notes:
         if rng.random() < prob:
             note.pitch += rng.choice([-12, 12])
+
+
+def _snap_to_scale(notes: List[pretty_midi.Note], scale: List[int]) -> None:
+    scale_mod = [p % 12 for p in scale]
+    for note in notes:
+        closest = min(scale_mod, key=lambda s: abs((note.pitch % 12) - s))
+        octave = note.pitch // 12 * 12
+        note.pitch = octave + closest
 
 
 def _motif_copy(instr: pretty_midi.Instrument, bar_length: float, rng: np.random.Generator) -> None:
@@ -150,8 +186,15 @@ def create_variations(
     locks = locks or {}
     Path(output_dir).mkdir(parents=True, exist_ok=True)
     base_pm = pretty_midi.PrettyMIDI(str(midi_path))
-    hist = base_pm.get_pitch_class_histogram()
-    scale = [i for i, v in enumerate(hist) if v > 0.01] or [0, 2, 4, 5, 7, 9, 11]
+    # Primary scale from spec; fallback to histogram of non-drum tracks.
+    scale = _spec_scale(spec)
+    if not scale:
+        hist = np.zeros(12)
+        for instr in base_pm.instruments:
+            if instr.is_drum:
+                continue
+            hist += instr.get_pitch_class_histogram()
+        scale = [i for i, v in enumerate(hist) if v > 0.01] or [0, 2, 4, 5, 7, 9, 11]
     rng = np.random.default_rng(seed)
     outputs: List[Path] = []
     bar_length = base_pm.get_end_time() / max(1, spec.bars)
@@ -160,6 +203,7 @@ def create_variations(
     for idx in range(num_variations):
         new_pm = copy.deepcopy(base_pm)
         for instr in new_pm.instruments:
+            role = _role(instr)
             if instr.is_drum and locks.get("drums"):
                 continue
             if instr.name and instr.name.lower().startswith("bass") and locks.get("bass"):
@@ -177,17 +221,19 @@ def create_variations(
                 if drift_intensity > 0.4:
                     _syncopation_injection(instr, bar_length, rng, strength=drift_intensity)
             else:
-                intensity = 1 + int(drift_intensity * 3)
-                _mutate_pitch(instr.notes, scale, amount=intensity, rng=rng)
+                base_amount = 1 + int(drift_intensity * 2)
+                role_amount = 1 if role in {"bass", "chord"} else min(3, base_amount)
+                _mutate_pitch(instr.notes, scale, amount=role_amount, rng=rng, allow_octave=role == "lead")
                 if rng.random() < 0.4 + 0.4 * drift_intensity:
                     mode = rng.choice(["thin", "thick"])
                     _density_shift(instr.notes, rng, mode)
-                if rng.random() < 0.3 * drift_intensity:
-                    _octave_shift(instr.notes, rng, prob=0.5 * drift_intensity)
+                if role == "lead" and rng.random() < 0.3 * drift_intensity:
+                    _octave_shift(instr.notes, rng, prob=0.4 * drift_intensity)
                 if rng.random() < 0.35:
                     _motif_copy(instr, bar_length, rng)
                 if rng.random() < 0.4 * drift_intensity:
                     _syncopation_injection(instr, bar_length, rng, strength=drift_intensity)
+                _snap_to_scale(instr.notes, scale)
 
         out_path = Path(output_dir) / f"{midi_path.stem}_var{idx+1}.mid"
         new_pm.write(out_path)
